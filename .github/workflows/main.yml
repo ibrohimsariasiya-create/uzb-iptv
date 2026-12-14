@@ -1,0 +1,82 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fayllarni joyiga qo'yish (papkasiz yuklangan bo'lsa ham)
+        run: |
+          mkdir -p www assets scripts
+          if [ -f index.html ]; then mv index.html www/index.html; fi
+          if [ -f tv_banner.png ]; then mv tv_banner.png assets/tv_banner.png; fi
+          if [ -f patch-android.mjs ]; then mv patch-android.mjs scripts/patch-android.mjs; fi
+          if [ -f capacitor_config.json ] && [ ! -f capacitor.config.json ]; then mv capacitor_config.json capacitor.config.json; fi
+          test -f www/index.html
+          test -f assets/tv_banner.png
+          test -f scripts/patch-android.mjs
+          test -f package.json
+          test -f capacitor.config.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Android SDK litsenziyalarini qabul qilish
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Kutubxonalarni o'rnatish
+        run: npm install --no-audit --no-fund
+
+      - name: hls.js ni yuklab olish (lokal nusxa)
+        run: |
+          curl -fsSL https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js -o www/hls.min.js \
+          || curl -fsSL https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.17/hls.min.js -o www/hls.min.js
+
+      - name: Android loyihasini yaratish
+        run: npx cap add android
+
+      - name: TV uchun manifestni sozlash
+        run: node scripts/patch-android.mjs
+
+      - name: Sinxronlash
+        run: npx cap sync android
+
+      - name: Doimiy imzo (yangilashda "imzo mos kelmadi" chiqmasligi uchun)
+        run: |
+          if [ -f debug.keystore ]; then
+            mkdir -p ~/.android
+            cp debug.keystore ~/.android/debug.keystore
+            echo "Doimiy debug.keystore ishlatildi"
+          else
+            echo "::warning::debug.keystore yo'q - har yig'ishda imzo yangi bo'ladi"
+          fi
+
+      - name: APK yig'ish
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: APK ni yuklash
+        uses: actions/upload-artifact@v4
+        with:
+          name: IBROHIM-IPTV-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
